@@ -158,6 +158,45 @@ function detail(){
  return h+`<div class="card"><b>Auswertung</b><p>${verdict(x)}</p></div><h2>Zeit in Herzfrequenzzonen</h2><div class="card">${zbars(x.secs)}</div><h2>Kilometer für Kilometer</h2><div class="card"><table><tr><th>km</th><th>Tempo /km</th><th>Puls</th><th>Zone</th></tr>${x.splits.map((p,i)=>`<tr><td>${p.len<950?km(i*1000+p.len):i+1}</td><td>${mmss(p.pace)}</td><td>${p.hr?Math.round(p.hr):'–'}</td><td>${p.hr?'Z'+(zone(p.hr)+1):'–'}</td></tr>`).join('')}</table></div>`;
 }
 
+// Export
+let exp={busy:false,text:'',file:null};
+const expSet=t=>{exp.text=t;const el=document.getElementById('exptext');if(el)el.textContent=t};
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+async function api(path){
+ for(let i=0;;i++){
+  const r=await fetch('https://intervals.icu/api/v1/'+path,{headers:{Authorization:'Basic '+btoa('API_KEY:'+key)}});
+  if(r.ok)return r.json();
+  if(r.status!==429||i>=4)throw new Error('Fehler '+r.status);
+  await wait(5000*(i+1));
+ }
+}
+async function exportAll(){
+ if(exp.busy)return;
+ if(!key){expSet('Bitte zuerst den API-Schlüssel speichern.');return}
+ exp={busy:true,text:'Lade Liste…',file:null};render();
+ try{
+  const list=await api(`athlete/0/activities?oldest=2000-01-01&newest=${iso(add(today(),1))}`),out=[];let failed=0;
+  for(const [i,a] of list.entries()){
+   expSet(`Einheit ${i+1} von ${list.length}. App geöffnet lassen.`);
+   const e={activity:a,streams:null,errors:[]},id=encodeURIComponent(a.id);
+   try{e.activity={...a,...await api(`activity/${id}?intervals=true`)}}catch(x){e.errors.push('Details/Intervalle: '+x.message)}
+   try{e.streams=await api(`activity/${id}/streams.json`)}catch(x){e.errors.push('Verlauf: '+x.message)}
+   if(e.errors.length)failed++;
+   out.push(e);await wait(150);
+  }
+  const data={app:'Athlog',format:1,exportedAt:new Date().toISOString(),source:'intervals.icu',activities:out,manualHandball:manual,settings:{hrmax:hrmaxSet,plan:cfg}};
+  exp.file=new File([JSON.stringify(data)],`athlog-export-${iso(today())}.json`,{type:'application/json'});
+  exp.text=`Fertig: ${out.length} Einheiten, ${manual.length} Handball-Einträge, ${(exp.file.size/1048576).toFixed(1).replace('.',',')} MB.${failed?` Bei ${failed} Einheiten fehlen Teile (in der Datei vermerkt).`:''}`;
+ }catch(x){exp.text='Export fehlgeschlagen: '+x.message}
+ exp.busy=false;render();
+}
+async function saveExport(){
+ const f=exp.file;
+ if(navigator.canShare?.({files:[f]})){try{await navigator.share({files:[f]})}catch(x){if(x.name!=='AbortError')expSet('Teilen nicht möglich: '+x.message)}return}
+ const l=document.createElement('a');l.href=URL.createObjectURL(f);l.download=f.name;document.body.append(l);l.click();l.remove();
+}
+const expBox=()=>`<div class="card"><b>Daten exportieren</b><p class="mut">Alle Einheiten mit Herzfrequenz, Tempo, Intervallen, Verlauf und GPS, dazu deine Handball-Einträge. Die Datei ist privat, lade sie nicht in ein öffentliches Repo.</p><p class="mut" id="exptext">${esc(exp.text)}</p><button class="btn" onclick="exportAll()" ${exp.busy?'disabled':''}>${exp.busy?'Export läuft…':'Export erstellen'}</button>${exp.file?'<button class="btn" onclick="saveExport()">Datei sichern</button>':''}</div>`;
+
 const views={
  'Läufe'(){if(runId)return detail();
   const r=runs(),recent=r.filter(a=>a.start_date_local.slice(0,10)>=iso(add(today(),-27))&&a.average_heartrate),secs=[0,0,0,0,0];recent.forEach(a=>secs[zone(a.average_heartrate)]+=a.moving_time);
@@ -178,7 +217,7 @@ const views={
   const labels=`<div class="lbl">${weeks.map(w=>`<small>${w.s.getDate()}.${w.s.getMonth()+1}.</small>`).join('')}</div>`;
   return`<h2>Trainingsstunden pro Woche</h2><div class="card"><div class="bars">${weeks.map(w=>`<div class="col">${Object.keys(NAME).map(k=>`<span style="height:${sum(w.l.filter(a=>kind(a.type)===k),'moving_time')/max*100}%;background:var(--${k})"></span>`).join('')}</div>`).join('')}</div>${labels}<small>${Object.entries(NAME).map(([k,n])=>`<span style="color:var(--${k})">●</span> ${n}`).join('&nbsp; ')}<br>Höchste Woche: ${dur(max)}</small></div>
   <h2>Laufkilometer pro Woche</h2><div class="card"><div class="bars">${weeks.map(w=>{const d=sum(w.l.filter(a=>kind(a.type)==='run'),'distance');return`<div class="col"><span style="height:${d/kmax*85}%;background:var(--run)"></span><small>${d?Math.round(d/1000):''}</small></div>`}).join('')}</div>${labels}</div>`},
- Setup(){return`<div class="card"><b>Intervals.icu verbinden</b><p class="mut">Den API-Schlüssel findest du auf intervals.icu unter Settings → Developer Settings. Er wird nur auf diesem Gerät gespeichert.</p><br><input id="key" type="password" placeholder="API-Schlüssel" value="${esc(key)}" autocomplete="off"><p class="mut" style="margin-top:12px">Maximalpuls (für die Zonen)</p><input id="hr" type="number" inputmode="numeric" placeholder="z. B. 192" value="${hrmaxSet||''}"><button class="btn" onclick="hrmaxSet=+document.getElementById('hr').value||0;save('hrmax',hrmaxSet);cache={};key=document.getElementById('key').value.trim();save('key',key);tab='Heute';sync()">Speichern und laden</button></div>`}
+ Setup(){return`<div class="card"><b>Intervals.icu verbinden</b><p class="mut">Den API-Schlüssel findest du auf intervals.icu unter Settings → Developer Settings. Er wird nur auf diesem Gerät gespeichert.</p><br><input id="key" type="password" placeholder="API-Schlüssel" value="${esc(key)}" autocomplete="off"><p class="mut" style="margin-top:12px">Maximalpuls (für die Zonen)</p><input id="hr" type="number" inputmode="numeric" placeholder="z. B. 192" value="${hrmaxSet||''}"><button class="btn" onclick="hrmaxSet=+document.getElementById('hr').value||0;save('hrmax',hrmaxSet);cache={};key=document.getElementById('key').value.trim();save('key',key);tab='Heute';sync()">Speichern und laden</button></div>${expBox()}`}
 };
 function render(){
  document.getElementById('app').innerHTML=`<h1>Athlog</h1>${msg?`<div class="banner">${esc(msg)}</div>`:''}${demo?'<div class="banner">Beispieldaten, nicht deine echten Trainings.</div>':''}${views[tab]()}`;
