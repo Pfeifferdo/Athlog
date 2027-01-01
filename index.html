@@ -184,7 +184,7 @@ async function exportAll(){
    if(e.errors.length)failed++;
    out.push(e);await wait(150);
   }
-  const data={app:'Athlog',format:1,exportedAt:new Date().toISOString(),source:'intervals.icu',activities:out,manualHandball:manual,settings:{hrmax:hrmaxSet,plan:cfg}};
+  const data={app:'Athlog',format:1,exportedAt:new Date().toISOString(),source:'intervals.icu',activities:out,manualHandball:manual};
   exp.file=new File([JSON.stringify(data)],`athlog-export-${iso(today())}.json`,{type:'application/json'});
   exp.text=`Fertig: ${out.length} Einheiten, ${manual.length} Handball-Einträge, ${(exp.file.size/1048576).toFixed(1).replace('.',',')} MB.${failed?` Bei ${failed} Einheiten fehlen Teile (in der Datei vermerkt).`:''}`;
  }catch(x){exp.text='Export fehlgeschlagen: '+x.message}
