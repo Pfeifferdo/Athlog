@@ -78,7 +78,7 @@ const sum=(l,f)=>l.reduce((s,x)=>s+(x[f]||0),0);
 const row=a=>{const k=kind(a.type);return`<div class="row"><i class="dot" style="background:var(--${k})"></i><div><b>${NAME[k]}</b><br><small>${new Date(a.start_date_local).toLocaleDateString('de-DE',{weekday:'short',day:'numeric',month:'numeric'})}${k==='run'&&a.distance?' · '+km(a.distance)+' km · '+pace(a):''}${a.average_heartrate?' · Ø '+Math.round(a.average_heartrate)+' bpm':''}</small></div><span>${dur(a.moving_time||0)}</span></div>`};
 
 const ZONES=[['Z1 Erholung',.6,'#8b9aab','Sehr locker, gut zur Erholung.'],['Z2 Grundlage',.7,'#6ea8ff','Lockerer Ausdauerlauf, die Basis deines Trainings.'],['Z3 Tempo',.8,'#c8f135','Zügig. Für lockere Läufe zu hart, für Schwellenreize zu leicht.'],['Z4 Schwelle',.9,'#ff8a3d','Hart, Training an der Schwelle.'],['Z5 Maximal',9,'#ff5a6a','Sehr hart, nur kurz und dosiert.']];
-let hrmaxSet=load('hrmax',0),open=null,cache={};
+let hrmaxSet=load('hrmax',0),runId=null,cache={};
 const hrmax=()=>hrmaxSet||Math.max(0,...acts.map(a=>a.athlete_max_hr||a.max_heartrate||0))||190;
 const zone=h=>ZONES.findIndex(z=>h/hrmax()<z[1]);
 const tag=a=>{if(!a.average_heartrate)return'';const z=ZONES[zone(a.average_heartrate)];return`<span class="tag" style="color:${z[2]}">${z[0]}</span>`};
@@ -88,7 +88,7 @@ const mmss=s=>{s=Math.round(s);return Math.floor(s/60)+':'+String(s%60).padStart
 
 function demoStream(a){const n=Math.round(a.moving_time),time=[],distance=[],heartrate=[],v=a.distance/n;for(let t=0;t<=n;t+=5){time.push(t);distance.push(Math.min(a.distance,v*t));heartrate.push(Math.round(a.average_heartrate-22*Math.exp(-t/240)+6*t/n+3*Math.sin(t/90)))}return{time,distance,heartrate}}
 async function show(id){
- open=id;tab='Läufe';const a=acts.find(x=>String(x.id)===id);render();scrollTo(0,0);
+ runId=id;tab='Läufe';const a=acts.find(x=>String(x.id)===id);render();scrollTo(0,0);
  if(cache[id]&&!cache[id].error)return;
  if(demo){cache[id]=demoStream(a)}else try{
   const r=await fetch(`https://intervals.icu/api/v1/activity/${id}/streams.json?types=time,distance,heartrate`,{headers:{Authorization:'Basic '+btoa('API_KEY:'+key)}});
@@ -114,8 +114,8 @@ function verdict(x){const t=x.secs.reduce((a,b)=>a+b,0);if(!t)return'Keine Pulsd
  if(x.drift!=null&&easy>=.6)v+=x.drift<5?' Dein Puls blieb im Verhältnis zum Tempo stabil.':' In der zweiten Hälfte brauchtest du mehr Puls pro Tempo (Hitze, Gelände oder Ermüdung können dahinterstecken).';
  return v}
 function detail(){
- const a=acts.find(x=>String(x.id)===open),c=cache[open];
- let h=`<button class="back" onclick="open=null;render()">‹ Alle Läufe</button><div class="card"><small>${new Date(a.start_date_local).toLocaleDateString('de-DE',{weekday:'long',day:'numeric',month:'long'})}</small><div class="big">${km(a.distance||0)} km</div>${dur(a.moving_time)} · ${pace(a)}<br>${a.average_heartrate?'Ø '+Math.round(a.average_heartrate)+' bpm':''}${a.max_heartrate?' · max. '+a.max_heartrate+' bpm':''}</div>`;
+ const a=acts.find(x=>String(x.id)===runId),c=cache[runId];
+ let h=`<button class="back" onclick="runId=null;render()">‹ Alle Läufe</button><div class="card"><small>${new Date(a.start_date_local).toLocaleDateString('de-DE',{weekday:'long',day:'numeric',month:'long'})}</small><div class="big">${km(a.distance||0)} km</div>${dur(a.moving_time)} · ${pace(a)}<br>${a.average_heartrate?'Ø '+Math.round(a.average_heartrate)+' bpm':''}${a.max_heartrate?' · max. '+a.max_heartrate+' bpm':''}</div>`;
  if(!c)return h+'<div class="card">Lade Verlauf…</div>';
  if(c.error||!c.time)return h+`<div class="banner">Verlauf nicht verfügbar: ${esc(c.error||'keine Daten')}</div>`;
  const x=analyse(c);
@@ -123,7 +123,7 @@ function detail(){
 }
 
 const views={
- 'Läufe'(){if(open)return detail();
+ 'Läufe'(){if(runId)return detail();
   const r=runs(),recent=r.filter(a=>a.start_date_local.slice(0,10)>=iso(add(today(),-27))&&a.average_heartrate),secs=[0,0,0,0,0];recent.forEach(a=>secs[zone(a.average_heartrate)]+=a.moving_time);
   return`<h2>Intensität der letzten 4 Wochen</h2><div class="card">${zbars(secs)}<small>Grob nach Durchschnittspuls je Lauf, Maximalpuls ${hrmax()}${hrmaxSet?'':' (geschätzt, im Setup eintragen)'}. Als Faustregel gelten rund 80 % locker (Z1 und Z2).</small></div>
   <h2>Deine Läufe</h2><div class="card">${r.slice(0,30).map(a=>`<div class="row tap" onclick="show('${esc(a.id)}')"><div><b>${km(a.distance||0)} km</b> · ${pace(a)}<br><small>${new Date(a.start_date_local).toLocaleDateString('de-DE',{day:'numeric',month:'numeric'})}${a.average_heartrate?' · Ø '+Math.round(a.average_heartrate)+' bpm':''}</small><br>${tag(a)}</div><span>›</span></div>`).join('')||'<small>Noch keine Läufe.</small>'}</div>`},
@@ -144,7 +144,7 @@ const views={
 };
 function render(){
  document.getElementById('app').innerHTML=`<h1>Athlog</h1>${msg?`<div class="banner">${esc(msg)}</div>`:''}${demo?'<div class="banner">Beispieldaten, nicht deine echten Trainings.</div>':''}${views[tab]()}`;
- document.getElementById('nav').innerHTML=['Heute','Läufe','Woche','Fortschritt','Setup'].map(v=>`<button class="${v===tab?'on':''}" onclick="open=null;tab='${v}';render();scrollTo(0,0)">${v}</button>`).join('');
+ document.getElementById('nav').innerHTML=['Heute','Läufe','Woche','Fortschritt','Setup'].map(v=>`<button class="${v===tab?'on':''}" onclick="runId=null;tab='${v}';render();scrollTo(0,0)">${v}</button>`).join('');
 }
 sync();
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&key)sync()});
