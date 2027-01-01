@@ -28,6 +28,10 @@ nav button{flex:1;background:none;border:0;color:var(--mut);font:600 13px system
 select,input{width:100%;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:10px;font-size:16px}
 .btn{width:100%;margin-top:12px;background:var(--acc);color:#0b0f14;border:0;border-radius:10px;padding:13px;font:700 16px system-ui}
 .day{display:grid;grid-template-columns:40px 1fr;gap:8px;align-items:center;margin-top:8px}
+.tag{display:inline-block;border:1px solid currentColor;border-radius:6px;padding:0 6px;font-size:12px}
+.tap{cursor:pointer}.z{display:grid;grid-template-columns:104px 1fr 56px;gap:8px;align-items:center;margin:6px 0;font-size:13px}.z i{display:block;height:12px;border-radius:4px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:14px}td,th{padding:7px 2px;text-align:right;border-bottom:1px solid var(--line)}td:first-child,th:first-child{text-align:left}
+.back{background:none;border:0;color:var(--acc);font:600 15px system-ui;padding:12px 0}
 </style>
 </head>
 <body>
@@ -55,7 +59,7 @@ const km=m=>(m/1000).toFixed(1).replace('.',',');
 
 function sample(){const o=[],t=today();for(let i=0;i<56;i++){const d=add(t,-i),w=(d.getDay()+6)%7;
  const s={1:['Handball',5400,0],2:['Run',2400,6200+(55-i)*12],3:['Handball',5400,0],5:['Handball',3600,0],6:['Run',3900,9500+(55-i)*30]}[w];
- if(s)o.push({start_date_local:iso(d)+'T18:00:00',type:s[0],moving_time:s[1],distance:s[2],average_heartrate:s[0]==='Run'?148:156,icu_training_load:Math.round(s[1]/75)})}return o}
+ if(s)o.push({id:'demo'+i,max_heartrate:188,start_date_local:iso(d)+'T18:00:00',type:s[0],moving_time:s[1],distance:s[2],average_heartrate:s[0]==='Run'?148:156,icu_training_load:Math.round(s[1]/75)})}return o}
 
 async function sync(){
  acts=sample();demo=true;msg='';
@@ -73,7 +77,56 @@ const between=(a,b)=>acts.filter(x=>{const d=x.start_date_local.slice(0,10);retu
 const sum=(l,f)=>l.reduce((s,x)=>s+(x[f]||0),0);
 const row=a=>{const k=kind(a.type);return`<div class="row"><i class="dot" style="background:var(--${k})"></i><div><b>${NAME[k]}</b><br><small>${new Date(a.start_date_local).toLocaleDateString('de-DE',{weekday:'short',day:'numeric',month:'numeric'})}${k==='run'&&a.distance?' · '+km(a.distance)+' km · '+pace(a):''}${a.average_heartrate?' · Ø '+Math.round(a.average_heartrate)+' bpm':''}</small></div><span>${dur(a.moving_time||0)}</span></div>`};
 
+const ZONES=[['Z1 Erholung',.6,'#8b9aab','Sehr locker, gut zur Erholung.'],['Z2 Grundlage',.7,'#6ea8ff','Lockerer Ausdauerlauf, die Basis deines Trainings.'],['Z3 Tempo',.8,'#c8f135','Zügig. Für lockere Läufe zu hart, für Schwellenreize zu leicht.'],['Z4 Schwelle',.9,'#ff8a3d','Hart, Training an der Schwelle.'],['Z5 Maximal',9,'#ff5a6a','Sehr hart, nur kurz und dosiert.']];
+let hrmaxSet=load('hrmax',0),open=null,cache={};
+const hrmax=()=>hrmaxSet||Math.max(0,...acts.map(a=>a.athlete_max_hr||a.max_heartrate||0))||190;
+const zone=h=>ZONES.findIndex(z=>h/hrmax()<z[1]);
+const tag=a=>{if(!a.average_heartrate)return'';const z=ZONES[zone(a.average_heartrate)];return`<span class="tag" style="color:${z[2]}">${z[0]}</span>`};
+const runs=()=>acts.filter(a=>kind(a.type)==='run').sort((a,b)=>b.start_date_local.localeCompare(a.start_date_local));
+const zbars=secs=>{const tot=secs.reduce((a,b)=>a+b,0)||1;return ZONES.map((z,i)=>`<div class="z"><span>${z[0]}</span><div><i style="width:${secs[i]/tot*100}%;background:${z[2]}"></i></div><span>${Math.round(secs[i]/tot*100)} %</span></div>`).join('')};
+const mmss=s=>{s=Math.round(s);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
+
+function demoStream(a){const n=Math.round(a.moving_time),time=[],distance=[],heartrate=[],v=a.distance/n;for(let t=0;t<=n;t+=5){time.push(t);distance.push(Math.min(a.distance,v*t));heartrate.push(Math.round(a.average_heartrate-22*Math.exp(-t/240)+6*t/n+3*Math.sin(t/90)))}return{time,distance,heartrate}}
+async function show(id){
+ open=id;tab='Läufe';const a=acts.find(x=>String(x.id)===id);render();scrollTo(0,0);
+ if(cache[id]&&!cache[id].error)return;
+ if(demo){cache[id]=demoStream(a)}else try{
+  const r=await fetch(`https://intervals.icu/api/v1/activity/${id}/streams.json?types=time,distance,heartrate`,{headers:{Authorization:'Basic '+btoa('API_KEY:'+key)}});
+  if(!r.ok)throw new Error('Fehler '+r.status);
+  cache[id]=Object.fromEntries((await r.json()).map(x=>[x.type,x.data]));
+ }catch(e){cache[id]={error:e.message}}
+ render();
+}
+function analyse(c){
+ const secs=[0,0,0,0,0],splits=[];let km0=0,t0=0,hs=0,hn=0,half=[[0,0,0],[0,0,0]];
+ const end=c.time[c.time.length-1];
+ for(let i=1;i<c.time.length;i++){
+  const dt=c.time[i]-c.time[i-1],h=c.heartrate?.[i],d=c.distance?.[i];
+  if(h&&dt<30){secs[zone(h)]+=dt;hs+=h*dt;hn+=dt;const q=half[c.time[i]<end/2?0:1];q[0]+=h*dt;q[1]+=dt;q[2]+=(d-c.distance?.[i-1])||0}
+  if(d!=null&&(d-km0>=1000||i===c.time.length-1)){const len=d-km0;if(len>100){splits.push({len,pace:(c.time[i]-t0)/(len/1000),hr:hn?hs/hn:0})}km0=d;t0=c.time[i];hs=hn=0}
+ }
+ const eff=half.map(q=>q[1]&&q[2]?(q[2]/q[1])/(q[0]/q[1]):0);
+ return{secs,splits,drift:eff[0]&&eff[1]&&end>1800?(eff[0]/eff[1]-1)*100:null};
+}
+function verdict(x){const t=x.secs.reduce((a,b)=>a+b,0);if(!t)return'Keine Pulsdaten für diese Einheit.';
+ const easy=(x.secs[0]+x.secs[1])/t,mid=x.secs[2]/t,hard=(x.secs[3]+x.secs[4])/t;
+ let v=easy>=.75?'Sauberer Grundlagenlauf: überwiegend in Zone 1 und 2.':hard>=.2&&easy>=.3?'Wechselnde Belastung, sieht nach Intervallen aus.':hard>=.5?'Schwellenlauf oder härter: plane danach einen lockeren Tag.':mid>=.4?'Überwiegend Tempobereich. Sollte der Lauf locker sein, lauf langsamer.':'Gemischter Lauf mit Anteilen aus mehreren Zonen.';
+ if(x.drift!=null&&easy>=.6)v+=x.drift<5?' Dein Puls blieb im Verhältnis zum Tempo stabil.':' In der zweiten Hälfte brauchtest du mehr Puls pro Tempo (Hitze, Gelände oder Ermüdung können dahinterstecken).';
+ return v}
+function detail(){
+ const a=acts.find(x=>String(x.id)===open),c=cache[open];
+ let h=`<button class="back" onclick="open=null;render()">‹ Alle Läufe</button><div class="card"><small>${new Date(a.start_date_local).toLocaleDateString('de-DE',{weekday:'long',day:'numeric',month:'long'})}</small><div class="big">${km(a.distance||0)} km</div>${dur(a.moving_time)} · ${pace(a)}<br>${a.average_heartrate?'Ø '+Math.round(a.average_heartrate)+' bpm':''}${a.max_heartrate?' · max. '+a.max_heartrate+' bpm':''}</div>`;
+ if(!c)return h+'<div class="card">Lade Verlauf…</div>';
+ if(c.error||!c.time)return h+`<div class="banner">Verlauf nicht verfügbar: ${esc(c.error||'keine Daten')}</div>`;
+ const x=analyse(c);
+ return h+`<div class="card"><b>Auswertung</b><p>${verdict(x)}</p></div><h2>Zeit in Herzfrequenzzonen</h2><div class="card">${zbars(x.secs)}</div><h2>Kilometer für Kilometer</h2><div class="card"><table><tr><th>km</th><th>Tempo /km</th><th>Puls</th><th>Zone</th></tr>${x.splits.map((p,i)=>`<tr><td>${p.len<950?km(i*1000+p.len):i+1}</td><td>${mmss(p.pace)}</td><td>${p.hr?Math.round(p.hr):'–'}</td><td>${p.hr?'Z'+(zone(p.hr)+1):'–'}</td></tr>`).join('')}</table></div>`;
+}
+
 const views={
+ 'Läufe'(){if(open)return detail();
+  const r=runs(),recent=r.filter(a=>a.start_date_local.slice(0,10)>=iso(add(today(),-27))&&a.average_heartrate),secs=[0,0,0,0,0];recent.forEach(a=>secs[zone(a.average_heartrate)]+=a.moving_time);
+  return`<h2>Intensität der letzten 4 Wochen</h2><div class="card">${zbars(secs)}<small>Grob nach Durchschnittspuls je Lauf, Maximalpuls ${hrmax()}${hrmaxSet?'':' (geschätzt, im Setup eintragen)'}. Als Faustregel gelten rund 80 % locker (Z1 und Z2).</small></div>
+  <h2>Deine Läufe</h2><div class="card">${r.slice(0,30).map(a=>`<div class="row tap" onclick="show('${esc(a.id)}')"><div><b>${km(a.distance||0)} km</b> · ${pace(a)}<br><small>${new Date(a.start_date_local).toLocaleDateString('de-DE',{day:'numeric',month:'numeric'})}${a.average_heartrate?' · Ø '+Math.round(a.average_heartrate)+' bpm':''}</small><br>${tag(a)}</div><span>›</span></div>`).join('')||'<small>Noch keine Läufe.</small>'}</div>`},
  Heute(){const t=today(),i=(t.getDay()+6)%7,w=between(add(t,-6),t),runs=w.filter(a=>kind(a.type)==='run');
   const recent=[...acts].sort((a,b)=>b.start_date_local.localeCompare(a.start_date_local)).slice(0,5);
   return`<div class="card"><small>Heute geplant</small><div class="big" style="color:var(--${unitKind(plan[i])})">${plan[i]}</div><small>Morgen: ${plan[(i+1)%7]}</small></div>
@@ -87,11 +140,11 @@ const views={
   const labels=`<div class="lbl">${weeks.map(w=>`<small>${w.s.getDate()}.${w.s.getMonth()+1}.</small>`).join('')}</div>`;
   return`<h2>Trainingsstunden pro Woche</h2><div class="card"><div class="bars">${weeks.map(w=>`<div class="col">${Object.keys(NAME).map(k=>`<span style="height:${sum(w.l.filter(a=>kind(a.type)===k),'moving_time')/max*100}%;background:var(--${k})"></span>`).join('')}</div>`).join('')}</div>${labels}<small>${Object.entries(NAME).map(([k,n])=>`<span style="color:var(--${k})">●</span> ${n}`).join('&nbsp; ')}<br>Höchste Woche: ${dur(max)}</small></div>
   <h2>Laufkilometer pro Woche</h2><div class="card"><div class="bars">${weeks.map(w=>{const d=sum(w.l.filter(a=>kind(a.type)==='run'),'distance');return`<div class="col"><span style="height:${d/kmax*85}%;background:var(--run)"></span><small>${d?Math.round(d/1000):''}</small></div>`}).join('')}</div>${labels}</div>`},
- Setup(){return`<div class="card"><b>Intervals.icu verbinden</b><p class="mut">Den API-Schlüssel findest du auf intervals.icu unter Settings → Developer Settings. Er wird nur auf diesem Gerät gespeichert.</p><br><input id="key" type="password" placeholder="API-Schlüssel" value="${esc(key)}" autocomplete="off"><button class="btn" onclick="key=document.getElementById('key').value.trim();save('key',key);tab='Heute';sync()">Speichern und laden</button></div>`}
+ Setup(){return`<div class="card"><b>Intervals.icu verbinden</b><p class="mut">Den API-Schlüssel findest du auf intervals.icu unter Settings → Developer Settings. Er wird nur auf diesem Gerät gespeichert.</p><br><input id="key" type="password" placeholder="API-Schlüssel" value="${esc(key)}" autocomplete="off"><p class="mut" style="margin-top:12px">Maximalpuls (für die Zonen)</p><input id="hr" type="number" inputmode="numeric" placeholder="z. B. 192" value="${hrmaxSet||''}"><button class="btn" onclick="hrmaxSet=+document.getElementById('hr').value||0;save('hrmax',hrmaxSet);cache={};key=document.getElementById('key').value.trim();save('key',key);tab='Heute';sync()">Speichern und laden</button></div>`}
 };
 function render(){
  document.getElementById('app').innerHTML=`<h1>Athlog</h1>${msg?`<div class="banner">${esc(msg)}</div>`:''}${demo?'<div class="banner">Beispieldaten, nicht deine echten Trainings.</div>':''}${views[tab]()}`;
- document.getElementById('nav').innerHTML=Object.keys(views).map(v=>`<button class="${v===tab?'on':''}" onclick="tab='${v}';render();scrollTo(0,0)">${v}</button>`).join('');
+ document.getElementById('nav').innerHTML=['Heute','Läufe','Woche','Fortschritt','Setup'].map(v=>`<button class="${v===tab?'on':''}" onclick="open=null;tab='${v}';render();scrollTo(0,0)">${v}</button>`).join('');
 }
 sync();
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&key)sync()});
