@@ -119,6 +119,12 @@ function nightCard(date,title){
  const{w,r,h,hf}=n,cell=(v,l,a)=>`<div class="card"><div class="num">${v}</div><small>${l}${a?'<br>Schnitt '+a:''}</small></div>`;
  return`<h2>${title}</h2><div class="grid">${cell(w.sleepSecs?dur(w.sleepSecs).replace(' h',''):'–','Schlaf')}${cell(w.restingHR||'–','Ruhepuls',r&&Math.round(r))}${cell(w[hf]?Math.round(w[hf]):'–',hf==='hrv'?'HRV (rMSSD)':'HRV (SDNN)',h&&Math.round(h))}</div>${n.notes.length?`<div class="banner">${n.notes.join(', ')}. Das kann deinen Puls beim Training verschieben.</div>`:''}`;
 }
+function advice(unit,date){
+ const n=night(date);if(!n||!n.notes.length||unitKind(unit)!=='run'||between(new Date(date+'T12:00:00'),new Date(date+'T12:00:00')).some(a=>kind(a.type)==='run'))return'';
+ const hard=/Intervall|Schwelle|Test|Wettkampf/.test(unit);
+ const tip=/Wettkampf/.test(unit)?'Entscheide nach Gefühl und starte vorsichtig.':n.notes.length>1?'Besser verschieben oder ganz ruhen.':hard?'Tempo heute streichen und nur locker laufen, oder verschieben.':/Langer/.test(unit)?'Etwa ein Drittel kürzen und locker bleiben.':'Kürzer und ganz locker laufen.';
+ return`<div class="banner"><b>${tip}</b><br>Grund: ${n.notes.join(', ')}.</div>`;
+}
 function wellCharts(){
  const days=[...Array(14)].map((_,i)=>add(today(),i-13)),get=d=>well.find(w=>w.date===iso(d))||{};
  const chart=(title,f,color,fmt)=>{const v=days.map(d=>f(get(d))),max=Math.max(...v.map(x=>x||0));if(!max)return'';
@@ -246,7 +252,7 @@ const views={
   <h2>Deine Läufe</h2><div class="card">${r.slice(0,30).map(a=>`<div class="row tap" onclick="show('${esc(a.id)}')"><div><b>${km(a.distance||0)} km</b> · ${pace(a)}<br><small>${new Date(a.start_date_local).toLocaleDateString('de-DE',{day:'numeric',month:'numeric'})}${a.average_heartrate?' · Ø '+Math.round(a.average_heartrate)+' bpm':''}</small><br>${tag(a)}</div><span>›</span></div>`).join('')||'<small>Noch keine Läufe.</small>'}</div>`},
  Heute(){const t=today(),i=(t.getDay()+6)%7,w=between(add(t,-6),t),runs=w.filter(a=>kind(a.type)==='run');
   const wp=weekPlan(monday(t)),recent=[...acts].sort((a,b)=>b.start_date_local.localeCompare(a.start_date_local)).slice(0,5);
-  return`<div class="card"><small>Heute geplant</small><div class="big" style="color:var(--${unitKind(wp.days[i])})">${wp.days[i]}</div><small>${wp.kms[i]?kmt(wp.kms[i]).slice(3)+'. ':''}${how(wp.days[i])}</small><br><small>Morgen: ${weekPlan(monday(add(t,1))).days[(i+1)%7]}</small></div>${hbBox()}${nightCard(iso(t),'Letzte Nacht')}
+  return`<div class="card"><small>Heute geplant</small><div class="big" style="color:var(--${unitKind(wp.days[i])})">${wp.days[i]}</div><small>${wp.kms[i]?kmt(wp.kms[i]).slice(3)+'. ':''}${how(wp.days[i])}</small>${advice(wp.days[i],iso(t))}<br><small>Morgen: ${weekPlan(monday(add(t,1))).days[(i+1)%7]}</small></div>${hbBox()}${nightCard(iso(t),'Letzte Nacht')}
   <h2>Letzte 7 Tage</h2><div class="grid"><div class="card"><div class="num">${(sum(w,'moving_time')/3600).toFixed(1).replace('.',',')}</div><small>Stunden</small></div><div class="card"><div class="num">${km(sum(runs,'distance'))}</div><small>Lauf-km</small></div><div class="card"><div class="num">${Math.round(sum(w,'icu_training_load'))}</div><small>Belastung</small></div></div>
   <h2>Zuletzt</h2><div class="card">${recent.map(row).join('')||'<small>Noch keine Aktivitäten.</small>'}</div>`},
  Plan(){const m=monday(today()),w=weekPlan(m),sel=(k,opts)=>`<select onchange="setCfg('${k}',this.value)">${opts.map(([v,n])=>`<option value="${v}" ${String(cfg[k])===String(v)?'selected':''}>${n}</option>`).join('')}</select>`,dayOpts=DAYS.map((d,i)=>[i,d]);
