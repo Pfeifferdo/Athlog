@@ -97,14 +97,52 @@ const HOW={'Zone-2-Lauf':'Locker in Zone 2, du kannst in ganzen Sätzen reden.',
 const how=u=>Object.entries(HOW).filter(([k])=>u.includes(k)).map(([,v])=>v).join(' ');
 const kmt=k=>k?' · ca. '+String(Math.round(k*2)/2).replace('.',',')+' km':'';
 
+// Schlaf und Erholung
+let well=[];
+const WF=['restingHR','hrv','hrvSDNN','sleepSecs','sleepScore','vo2max'];
+const cleanWell=l=>l.map(w=>Object.fromEntries([['date',w.id],...WF.filter(f=>w[f]>0).map(f=>[f,w[f]])])).filter(w=>Object.keys(w).length>1).sort((a,b)=>a.date.localeCompare(b.date));
+const sampleWell=()=>[...Array(60)].map((_,i)=>({id:iso(add(today(),i-59)),restingHR:54+(i%9===4?7:i%3),hrv:62-(i%9===4?18:i%4*3),sleepSecs:(i%9===4?5.2:7+(i%5)/4)*3600,vo2max:47+i/40}));
+const hrvField=()=>well.some(w=>w.hrv)?'hrv':'hrvSDNN';
+const dec=(v,n=1)=>v.toFixed(n).replace('.',',');
+function night(date){
+ const w=well.find(x=>x.date===date);if(!w)return null;
+ const from=iso(add(new Date(date+'T12:00:00'),-28)),prev=well.filter(x=>x.date>=from&&x.date<date);
+ const avg=f=>{const v=prev.map(x=>x[f]).filter(Boolean);return v.length<7?null:v.reduce((a,b)=>a+b,0)/v.length};
+ const hf=hrvField(),r=avg('restingHR'),h=avg(hf),notes=[];
+ if(w.sleepSecs&&w.sleepSecs<6*3600)notes.push('wenig Schlaf');
+ if(w.restingHR&&r&&w.restingHR-r>=5)notes.push('Ruhepuls erhöht');
+ if(w[hf]&&h&&w[hf]<h*.8)notes.push('HRV deutlich unter deinem Schnitt');
+ return{w,r,h,hf,notes};
+}
+function nightCard(date,title){
+ const n=night(date);if(!n)return'';
+ const{w,r,h,hf}=n,cell=(v,l,a)=>`<div class="card"><div class="num">${v}</div><small>${l}${a?'<br>Schnitt '+a:''}</small></div>`;
+ return`<h2>${title}</h2><div class="grid">${cell(w.sleepSecs?dur(w.sleepSecs).replace(' h',''):'–','Schlaf')}${cell(w.restingHR||'–','Ruhepuls',r&&Math.round(r))}${cell(w[hf]?Math.round(w[hf]):'–',hf==='hrv'?'HRV (rMSSD)':'HRV (SDNN)',h&&Math.round(h))}</div>${n.notes.length?`<div class="banner">${n.notes.join(', ')}. Das kann deinen Puls beim Training verschieben.</div>`:''}`;
+}
+function wellCharts(){
+ const days=[...Array(14)].map((_,i)=>add(today(),i-13)),get=d=>well.find(w=>w.date===iso(d))||{};
+ const chart=(title,f,color,fmt)=>{const v=days.map(d=>f(get(d))),max=Math.max(...v.map(x=>x||0));if(!max)return'';
+  return`<h2>${title}</h2><div class="card"><div class="bars">${v.map(x=>`<div class="col"><span style="height:${(x||0)/max*80}%;background:${color}"></span><small style="font-size:10px">${x?fmt(x):''}</small></div>`).join('')}</div><div class="lbl">${days.map(d=>`<small>${d.getDate()}.</small>`).join('')}</div></div>`};
+ const vo=[...well].reverse().find(w=>w.vo2max);
+ return chart('Schlaf in Stunden (14 Tage)',w=>w.sleepSecs/3600,'var(--kr)',x=>dec(x))+chart('Ruhepuls (14 Tage)',w=>w.restingHR,'var(--hb)',x=>x)+(vo?`<div class="card"><small>VO2max, Schätzung der Uhr</small><div class="num">${dec(vo.vo2max)}</div></div>`:'');
+}
+async function loadWell(){
+ try{
+  const r=await fetch(`https://intervals.icu/api/v1/athlete/0/wellness?oldest=${iso(add(today(),-90))}&newest=${iso(today())}`,{headers:{Authorization:'Basic '+btoa('API_KEY:'+key)}});
+  if(!r.ok)throw new Error('Fehler '+r.status);
+  well=cleanWell(await r.json());
+ }catch(e){well=[];msg='Schlafdaten nicht geladen: '+e.message}
+ render();
+}
+
 async function sync(){
- acts=sample();demo=true;msg='';mix();
+ acts=sample();well=cleanWell(sampleWell());demo=true;msg='';mix();
  if(!key){render();return}
  msg='Lade Daten…';render();
  try{
   const r=await fetch(`https://intervals.icu/api/v1/athlete/0/activities?oldest=${iso(add(today(),-120))}&newest=${iso(add(today(),1))}`,{headers:{Authorization:'Basic '+btoa('API_KEY:'+key)}});
   if(!r.ok)throw new Error(r.status===401||r.status===403?'API-Schlüssel wurde abgelehnt.':'Fehler '+r.status);
-  acts=(await r.json()).filter(a=>a.type&&a.start_date_local);demo=false;msg='';mix();
+  acts=(await r.json()).filter(a=>a.type&&a.start_date_local);demo=false;msg='';well=[];mix();loadWell();
  }catch(e){msg='Laden fehlgeschlagen: '+e.message}
  render();
 }
@@ -157,7 +195,7 @@ function detail(){
  if(!c)return h+'<div class="card">Lade Verlauf…</div>';
  if(c.error||!c.time)return h+`<div class="banner">Verlauf nicht verfügbar: ${esc(c.error||'keine Daten')}</div>`;
  const x=analyse(c);
- return h+`<div class="card"><b>Auswertung</b><p>${verdict(x)}</p></div><h2>Zeit in Herzfrequenzzonen</h2><div class="card">${zbars(x.secs)}</div><h2>Kilometer für Kilometer</h2><div class="card"><table><tr><th>km</th><th>Tempo /km</th><th>Puls</th><th>Zone</th></tr>${x.splits.map((p,i)=>`<tr><td>${p.len<950?km(i*1000+p.len):i+1}</td><td>${mmss(p.pace)}</td><td>${p.hr?Math.round(p.hr):'–'}</td><td>${p.hr?'Z'+(zone(p.hr)+1):'–'}</td></tr>`).join('')}</table></div>`;
+ return h+`<div class="card"><b>Auswertung</b><p>${verdict(x)}</p></div>${nightCard(a.start_date_local.slice(0,10),'Nacht davor')}<h2>Zeit in Herzfrequenzzonen</h2><div class="card">${zbars(x.secs)}</div><h2>Kilometer für Kilometer</h2><div class="card"><table><tr><th>km</th><th>Tempo /km</th><th>Puls</th><th>Zone</th></tr>${x.splits.map((p,i)=>`<tr><td>${p.len<950?km(i*1000+p.len):i+1}</td><td>${mmss(p.pace)}</td><td>${p.hr?Math.round(p.hr):'–'}</td><td>${p.hr?'Z'+(zone(p.hr)+1):'–'}</td></tr>`).join('')}</table></div>`;
 }
 
 // Export
@@ -186,9 +224,11 @@ async function exportAll(){
    if(e.errors.length)failed++;
    out.push(e);await wait(150);
   }
-  const data={app:'Athlog',format:1,exportedAt:new Date().toISOString(),source:'intervals.icu',activities:out,manualHandball:manual};
+  expSet('Lade Schlafdaten…');let wellness=[],wellErr='';
+  try{wellness=cleanWell(await api(`athlete/0/wellness?oldest=2000-01-01&newest=${iso(today())}`))}catch(x){wellErr=' Schlafdaten fehlen: '+x.message}
+  const data={app:'Athlog',format:1,exportedAt:new Date().toISOString(),source:'intervals.icu',activities:out,manualHandball:manual,wellness};
   exp.file=new File([JSON.stringify(data)],`athlog-export-${iso(today())}.json`,{type:'application/json'});
-  exp.text=`Fertig: ${out.length} Einheiten, ${manual.length} Handball-Einträge, ${(exp.file.size/1048576).toFixed(1).replace('.',',')} MB.${failed?` Bei ${failed} Einheiten fehlen Teile (in der Datei vermerkt).`:''}`;
+  exp.text=`Fertig: ${out.length} Einheiten, ${manual.length} Handball-Einträge, ${(exp.file.size/1048576).toFixed(1).replace('.',',')} MB.${failed?` Bei ${failed} Einheiten fehlen Teile (in der Datei vermerkt).`:''} ${wellness.length} Tage mit Schlaf- und Erholungswerten.${wellErr}`;
  }catch(x){exp.text='Export fehlgeschlagen: '+x.message}
  exp.busy=false;render();
 }
@@ -197,7 +237,7 @@ async function saveExport(){
  if(navigator.canShare?.({files:[f]})){try{await navigator.share({files:[f]})}catch(x){if(x.name!=='AbortError')expSet('Teilen nicht möglich: '+x.message)}return}
  const l=document.createElement('a');l.href=URL.createObjectURL(f);l.download=f.name;document.body.append(l);l.click();l.remove();
 }
-const expBox=()=>`<div class="card"><b>Daten exportieren</b><p class="mut">Alle Einheiten mit Herzfrequenz, Tempo, Intervallen, Verlauf und GPS, dazu deine Handball-Einträge. Die Datei ist privat, lade sie nicht in ein öffentliches Repo.</p><p class="mut" id="exptext">${esc(exp.text)}</p><button class="btn" onclick="exportAll()" ${exp.busy?'disabled':''}>${exp.busy?'Export läuft…':'Export erstellen'}</button>${exp.file?'<button class="btn" onclick="saveExport()">Datei sichern</button>':''}</div>`;
+const expBox=()=>`<div class="card"><b>Daten exportieren</b><p class="mut">Alle Einheiten mit Herzfrequenz, Tempo, Intervallen, Verlauf und GPS, dazu deine Handball-Einträge, Schlaf, Ruhepuls, HRV und VO2max. Die Datei ist privat, lade sie nicht in ein öffentliches Repo.</p><p class="mut" id="exptext">${esc(exp.text)}</p><button class="btn" onclick="exportAll()" ${exp.busy?'disabled':''}>${exp.busy?'Export läuft…':'Export erstellen'}</button>${exp.file?'<button class="btn" onclick="saveExport()">Datei sichern</button>':''}</div>`;
 
 const views={
  'Läufe'(){if(runId)return detail();
@@ -206,7 +246,7 @@ const views={
   <h2>Deine Läufe</h2><div class="card">${r.slice(0,30).map(a=>`<div class="row tap" onclick="show('${esc(a.id)}')"><div><b>${km(a.distance||0)} km</b> · ${pace(a)}<br><small>${new Date(a.start_date_local).toLocaleDateString('de-DE',{day:'numeric',month:'numeric'})}${a.average_heartrate?' · Ø '+Math.round(a.average_heartrate)+' bpm':''}</small><br>${tag(a)}</div><span>›</span></div>`).join('')||'<small>Noch keine Läufe.</small>'}</div>`},
  Heute(){const t=today(),i=(t.getDay()+6)%7,w=between(add(t,-6),t),runs=w.filter(a=>kind(a.type)==='run');
   const wp=weekPlan(monday(t)),recent=[...acts].sort((a,b)=>b.start_date_local.localeCompare(a.start_date_local)).slice(0,5);
-  return`<div class="card"><small>Heute geplant</small><div class="big" style="color:var(--${unitKind(wp.days[i])})">${wp.days[i]}</div><small>${wp.kms[i]?kmt(wp.kms[i]).slice(3)+'. ':''}${how(wp.days[i])}</small><br><small>Morgen: ${weekPlan(monday(add(t,1))).days[(i+1)%7]}</small></div>${hbBox()}
+  return`<div class="card"><small>Heute geplant</small><div class="big" style="color:var(--${unitKind(wp.days[i])})">${wp.days[i]}</div><small>${wp.kms[i]?kmt(wp.kms[i]).slice(3)+'. ':''}${how(wp.days[i])}</small><br><small>Morgen: ${weekPlan(monday(add(t,1))).days[(i+1)%7]}</small></div>${hbBox()}${nightCard(iso(t),'Letzte Nacht')}
   <h2>Letzte 7 Tage</h2><div class="grid"><div class="card"><div class="num">${(sum(w,'moving_time')/3600).toFixed(1).replace('.',',')}</div><small>Stunden</small></div><div class="card"><div class="num">${km(sum(runs,'distance'))}</div><small>Lauf-km</small></div><div class="card"><div class="num">${Math.round(sum(w,'icu_training_load'))}</div><small>Belastung</small></div></div>
   <h2>Zuletzt</h2><div class="card">${recent.map(row).join('')||'<small>Noch keine Aktivitäten.</small>'}</div>`},
  Plan(){const m=monday(today()),w=weekPlan(m),sel=(k,opts)=>`<select onchange="setCfg('${k}',this.value)">${opts.map(([v,n])=>`<option value="${v}" ${String(cfg[k])===String(v)?'selected':''}>${n}</option>`).join('')}</select>`,dayOpts=DAYS.map((d,i)=>[i,d]);
@@ -218,7 +258,7 @@ const views={
   const max=Math.max(1,...weeks.map(w=>sum(w.l,'moving_time'))),kmax=Math.max(1,...weeks.map(w=>sum(w.l.filter(a=>kind(a.type)==='run'),'distance')));
   const labels=`<div class="lbl">${weeks.map(w=>`<small>${w.s.getDate()}.${w.s.getMonth()+1}.</small>`).join('')}</div>`;
   return`<h2>Trainingsstunden pro Woche</h2><div class="card"><div class="bars">${weeks.map(w=>`<div class="col">${Object.keys(NAME).map(k=>`<span style="height:${sum(w.l.filter(a=>kind(a.type)===k),'moving_time')/max*100}%;background:var(--${k})"></span>`).join('')}</div>`).join('')}</div>${labels}<small>${Object.entries(NAME).map(([k,n])=>`<span style="color:var(--${k})">●</span> ${n}`).join('&nbsp; ')}<br>Höchste Woche: ${dur(max)}</small></div>
-  <h2>Laufkilometer pro Woche</h2><div class="card"><div class="bars">${weeks.map(w=>{const d=sum(w.l.filter(a=>kind(a.type)==='run'),'distance');return`<div class="col"><span style="height:${d/kmax*85}%;background:var(--run)"></span><small>${d?Math.round(d/1000):''}</small></div>`}).join('')}</div>${labels}</div>`},
+  <h2>Laufkilometer pro Woche</h2><div class="card"><div class="bars">${weeks.map(w=>{const d=sum(w.l.filter(a=>kind(a.type)==='run'),'distance');return`<div class="col"><span style="height:${d/kmax*85}%;background:var(--run)"></span><small>${d?Math.round(d/1000):''}</small></div>`}).join('')}</div>${labels}</div>${wellCharts()}`},
  Setup(){return`<div class="card"><b>Intervals.icu verbinden</b><p class="mut">Den API-Schlüssel findest du auf intervals.icu unter Settings → Developer Settings. Er wird nur auf diesem Gerät gespeichert.</p><br><input id="key" type="password" placeholder="API-Schlüssel" value="${esc(key)}" autocomplete="off"><button class="btn" onclick="key=document.getElementById('key').value.trim();save('key',key);tab='Heute';sync()">Speichern und laden</button></div><div class="card"><b>Herzfrequenzzonen</b><p class="mut">Ab welchem Puls beginnt die Zone? Z1 ist alles unter Z2.</p>${[2,3,4,5].map((n,i)=>`<p class="mut">${ZONES[i+1][0]} ab</p><input id="z${n}" type="number" inputmode="numeric" value="${zlim[i]}">`).join('')}<button class="btn" onclick="saveZones()">Zonen speichern</button></div>${expBox()}`}
 };
 function render(){
